@@ -199,6 +199,46 @@ class AbstractGetLatestBuildNumberAction(AbstractBaseAction, ABC):
         except AppStoreConnectApiError as api_error:
             raise AppStoreConnectError(str(api_error))
 
+    def _get_max_build_across_all_versions(
+        self,
+        application_id: ResourceId,
+        platform: Optional[Platform] = None,
+        build_expired_status: Optional[bool] = None,
+    ) -> Optional[_LatestBuildInfo]:
+        """Get the highest build number across all versions in a single API call."""
+        try:
+            builds_filter = self.api_client.builds.Filter(
+                app=application_id,
+                expired=build_expired_status,
+                pre_release_version_platform=platform,
+            )
+            builds = self.api_client.builds.list(
+                resource_filter=builds_filter,
+                ordering=self.api_client.builds.Ordering.VERSION,
+                reverse=True,
+            )
+            if not builds:
+                return None
+
+            max_build = builds[0]
+            pre_release_version = self.api_client.builds.read_pre_release_version(max_build)
+            if pre_release_version:
+                return _LatestBuildInfo(
+                    build_id=max_build.id,
+                    build_number=max_build.attributes.version,
+                    pre_release_version=pre_release_version.attributes.version,
+                )
+            app_store_version = self.api_client.builds.read_app_store_version(max_build)
+            if app_store_version:
+                return _LatestBuildInfo(
+                    build_id=max_build.id,
+                    build_number=max_build.attributes.version,
+                    app_store_version=app_store_version.attributes.versionString,
+                )
+            return None
+        except AppStoreConnectApiError as api_error:
+            raise AppStoreConnectError(str(api_error))
+
 
 class GetLatestBuildNumberAction(AbstractGetLatestBuildNumberAction, ABC):
     @cli.action(
@@ -206,29 +246,39 @@ class GetLatestBuildNumberAction(AbstractGetLatestBuildNumberAction, ABC):
         AppArgument.APPLICATION_ID_RESOURCE_ID,
         CommonArgument.PLATFORM,
         BuildNumberArgument.INCLUDE_VERSION,
+        BuildNumberArgument.ACROSS_ALL_VERSIONS,
     )
     def get_latest_build_number(
         self,
         application_id: ResourceId,
         platform: Optional[Platform] = None,
         include_version: Optional[bool] = None,
+        across_all_versions: bool = False,
     ) -> Optional[str]:
         """
         Get the highest build number of the highest version used for the given app.
+        If --across-all-versions is specified, returns the highest build number
+        across all versions regardless of version ordering.
         """
-        app_store_build_info = self._get_app_store_latest_build_info(application_id, platform=platform)
-        testflight_build_info = self._get_testflight_latest_build_info(application_id, platform=platform)
-
-        latest_build_info: _LatestBuildInfo
-        if app_store_build_info is not None and testflight_build_info is not None:
-            asv = versions.parse_version(app_store_build_info.version)
-            tfv = versions.parse_version(testflight_build_info.version)
-            latest_build_info = app_store_build_info if asv > tfv else testflight_build_info
-        elif app_store_build_info is not None:
-            latest_build_info = app_store_build_info
-        elif testflight_build_info is not None:
-            latest_build_info = testflight_build_info
+        if across_all_versions:
+            latest_build_info = self._get_max_build_across_all_versions(application_id, platform=platform)
         else:
+            app_store_build_info = self._get_app_store_latest_build_info(application_id, platform=platform)
+            testflight_build_info = self._get_testflight_latest_build_info(application_id, platform=platform)
+
+            latest_build_info: _LatestBuildInfo
+            if app_store_build_info is not None and testflight_build_info is not None:
+                asv = versions.parse_version(app_store_build_info.version)
+                tfv = versions.parse_version(testflight_build_info.version)
+                latest_build_info = app_store_build_info if asv > tfv else testflight_build_info
+            elif app_store_build_info is not None:
+                latest_build_info = app_store_build_info
+            elif testflight_build_info is not None:
+                latest_build_info = testflight_build_info
+            else:
+                latest_build_info = None
+
+        if latest_build_info is None:
             self.logger.info(Colors.YELLOW(f"Did not find any builds for app {application_id}"))
             return None
 
@@ -244,6 +294,7 @@ class GetLatestAppStoreBuildNumberAction(AbstractGetLatestBuildNumberAction, ABC
         AppStoreVersionArgument.VERSION_STRING,
         CommonArgument.PLATFORM,
         BuildNumberArgument.INCLUDE_VERSION,
+        BuildNumberArgument.ACROSS_ALL_VERSIONS,
     )
     def get_latest_app_store_build_number(
         self,
@@ -251,15 +302,21 @@ class GetLatestAppStoreBuildNumberAction(AbstractGetLatestBuildNumberAction, ABC
         version_string: Optional[str] = None,
         platform: Optional[Platform] = None,
         include_version: Optional[bool] = None,
+        across_all_versions: bool = False,
     ) -> Optional[str]:
         """
-        Get the latest App Store build number of the highest version for the given application
+        Get the latest App Store build number of the highest version for the given application.
+        If --across-all-versions is specified, returns the highest build number
+        across all versions regardless of version ordering.
         """
-        latest_build_info = self._get_app_store_latest_build_info(
-            application_id,
-            version_string=version_string,
-            platform=platform,
-        )
+        if across_all_versions and not version_string:
+            latest_build_info = self._get_max_build_across_all_versions(application_id, platform=platform)
+        else:
+            latest_build_info = self._get_app_store_latest_build_info(
+                application_id,
+                version_string=version_string,
+                platform=platform,
+            )
         if latest_build_info is None:
             self.logger.info(Colors.YELLOW(f"Did not find latest build for app {application_id}"))
             return None
@@ -278,6 +335,7 @@ class GetLatestTestflightBuildNumberAction(AbstractGetLatestBuildNumberAction, A
         BuildArgument.EXPIRED,
         BuildArgument.NOT_EXPIRED,
         BuildNumberArgument.INCLUDE_VERSION,
+        BuildNumberArgument.ACROSS_ALL_VERSIONS,
     )
     def get_latest_testflight_build_number(
         self,
@@ -287,9 +345,12 @@ class GetLatestTestflightBuildNumberAction(AbstractGetLatestBuildNumberAction, A
         expired: Optional[bool] = None,
         not_expired: Optional[bool] = None,
         include_version: Optional[bool] = None,
+        across_all_versions: bool = False,
     ) -> Optional[str]:
         """
-        Get the latest Testflight build number of the highest version for the given application
+        Get the latest Testflight build number of the highest version for the given application.
+        If --across-all-versions is specified, returns the highest build number
+        across all versions regardless of version ordering.
         """
         try:
             expired_value: Optional[bool] = Argument.resolve_optional_two_way_switch(expired, not_expired)
@@ -297,12 +358,19 @@ class GetLatestTestflightBuildNumberAction(AbstractGetLatestBuildNumberAction, A
             flags = f"{BuildArgument.EXPIRED.flag!r} and {BuildArgument.NOT_EXPIRED.flag!r}"
             raise BuildArgument.NOT_EXPIRED.raise_argument_error(f"Using mutually exclusive switches {flags}.")
 
-        latest_build_info = self._get_testflight_latest_build_info(
-            application_id,
-            pre_release_version=pre_release_version,
-            platform=platform,
-            build_expired_status=expired_value,
-        )
+        if across_all_versions and not pre_release_version:
+            latest_build_info = self._get_max_build_across_all_versions(
+                application_id,
+                platform=platform,
+                build_expired_status=expired_value,
+            )
+        else:
+            latest_build_info = self._get_testflight_latest_build_info(
+                application_id,
+                pre_release_version=pre_release_version,
+                platform=platform,
+                build_expired_status=expired_value,
+            )
         if latest_build_info is None:
             self.logger.info(Colors.YELLOW(f"Did not find latest build for app {application_id}"))
             return None

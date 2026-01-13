@@ -1279,6 +1279,17 @@ class BuildNumberArgument(cli.Argument):
         description="Explicitly show version string in command output in addition to build number",
         argparse_kwargs={"required": False, "action": "store_true"},
     )
+    ACROSS_ALL_VERSIONS = cli.ArgumentProperties(
+        key="across_all_versions",
+        flags=("--across-all-versions",),
+        type=bool,
+        description=(
+            "Find the highest build number across all versions, not just from "
+            "the highest version. When enabled, examines builds from every version "
+            "and returns the maximum build number found regardless of which version it belongs to."
+        ),
+        argparse_kwargs={"required": False, "action": "store_true"},
+    )
 
 
 class BundleIdArgument(cli.Argument):
